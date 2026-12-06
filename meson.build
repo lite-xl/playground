@@ -69,7 +69,6 @@ elif host_machine.system() == 'emscripten'
     lite_link_args += [
         '-O3',
         '-s', 'ALLOW_MEMORY_GROWTH=1',
-        '-s', 'ASYNCIFY=1',
         '-s', 'ENVIRONMENT=web,worker',
         '-s', 'EXIT_RUNTIME=1',
         '-s', 'EXPORTED_FUNCTIONS=_main,_wasm_promise_update_handler',
@@ -105,6 +104,13 @@ elif host_machine.system() == 'emscripten'
                 lite_link_args += ['--source-map-base', get_option('wasm_sourcemap_base')]
             endif
         endif
+    endif
+    if get_option('wasm_async') == 'jspi'
+        # JSPI must use wasm SJLJ
+        lite_cargs += '-sSUPPORT_LONGJMP=wasm'
+        lite_link_args += ['-s', 'JSPI=1', '-s', 'SUPPORT_LONGJMP=wasm']
+    else
+        lite_link_args += ['-s', 'ASYNCIFY=1']
     endif
     if get_option('wasm_asyncify_advise')
         lite_link_args += ['-s', 'ASYNCIFY_ADVISE=1']
