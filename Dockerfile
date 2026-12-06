@@ -1,9 +1,10 @@
 FROM scratch AS src
 
-ARG ESBUILD_VERSION=0.24.0
+ARG ESBUILD_VERSION=0.28.2
 ARG ESBUILD_ARCH=x64
-ARG LPM_VERSION=1.3.1
+ARG LPM_VERSION=1.5.1
 ARG LPM_ARCH=x86_64
+ARG EMSDK_VERSION=7.0.3
 
 ADD https://registry.npmjs.org/@esbuild/linux-x64/-/linux-${ESBUILD_ARCH}-${ESBUILD_VERSION}.tgz \
     /esbuild.tgz
@@ -11,7 +12,7 @@ ADD https://registry.npmjs.org/@esbuild/linux-x64/-/linux-${ESBUILD_ARCH}-${ESBU
 ADD https://github.com/lite-xl/lite-xl-plugin-manager/releases/download/v${LPM_VERSION}/lpm.${LPM_ARCH}-linux \
     /lpm
 
-FROM emscripten/emsdk:3.1.70 AS build
+FROM emscripten/emsdk:${EMSDK_VERSION} AS build
 
 ARG WASM_DEBUG=sourcemap
 ARG WASM_SOURCEMAP_BASE
