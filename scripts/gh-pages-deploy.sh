@@ -36,6 +36,7 @@ for entry in "${builds[@]}"; do
             "-Dwasm_async=${mode}"
             "-Dwasm_debug=${WASM_DEBUG:-none}"
             "-Dwasm_sourcemap_base=${WASM_SOURCEMAP_BASE}"
+            "-Dwasm_install_plugins=meta_languages,meta_colors"
         )
         # JSPI cannot suspend through JS-based setjmp/longjmp, so every object must use wasm sjlj
         [[ "$mode" == jspi ]] && args+=('-Dc_args=-sSUPPORT_LONGJMP=wasm')
