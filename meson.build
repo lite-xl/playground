@@ -79,7 +79,6 @@ elif host_machine.system() == 'emscripten'
         '-s', 'MODULARIZE=1',
         '-s', 'EXPORT_NAME=LiteXLModule',
         '-s', 'STACK_SIZE=1MB',
-        '-s', 'SUPPORT_BIG_ENDIAN=1',
         '-s', 'WASM=1',
         '-s', 'MALLOC=emmalloc',
         '-s', 'EXPORTED_RUNTIME_METHODS=FS,ENV,IDBFS,cwrap',
