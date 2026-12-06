@@ -84,6 +84,7 @@ elif host_machine.system() == 'emscripten'
         '-s', 'WASM=1',
         '-s', 'MALLOC=emmalloc',
         '-s', 'EXPORTED_RUNTIME_METHODS=FS,ENV,IDBFS,cwrap',
+        '-s', 'DEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$Browser',
         '-lidbfs.js',
         '--minify', '0',
         '--pre-js', meson.current_source_dir() / 'src' / 'pre.js',
