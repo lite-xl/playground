@@ -1,4 +1,4 @@
--- mod-version:3
+-- mod-version:4
 local core = require "core"
 local common = require "core.common"
 local command = require "core.command"
@@ -10,6 +10,7 @@ local ContextMenu = require "core.contextmenu"
 local RootView = require "core.rootview"
 local CommandView = require "core.commandview"
 local DocView = require "core.docview"
+local Dirwatch = require "core.dirwatch"
 
 config.plugins.treeview = common.merge({
   -- Default treeview width
@@ -17,7 +18,10 @@ config.plugins.treeview = common.merge({
   highlight_focused_file = true,
   expand_dirs_to_focused_file = false,
   scroll_to_focused_file = false,
-  animate_scroll_to_focused_file = true
+  animate_scroll_to_focused_file = true,
+  show_hidden = false,
+  show_ignored = true,
+  visible = true
 }, config.plugins.treeview)
 
 local tooltip_offset = style.font:get_height()
@@ -28,12 +32,14 @@ local tooltip_alpha_rate = 1
 
 
 local function get_depth(filename)
+  if filename == "" then return 0 end
   local n = 1
   for _ in filename:gmatch(PATHSEP) do
     n = n + 1
   end
   return n
 end
+
 
 local function replace_alpha(color, alpha)
   local r, g, b = table.unpack(color)
@@ -43,18 +49,24 @@ end
 
 local TreeView = View:extend()
 
+function TreeView:__tostring() return "TreeView" end
+
 function TreeView:new()
   TreeView.super.new(self)
   self.scrollable = true
-  self.visible = true
+  self.visible = config.plugins.treeview.visible
   self.init_size = true
   self.target_size = config.plugins.treeview.size
+  self.show_hidden = config.plugins.treeview.show_hidden
+  self.show_ignored = config.plugins.treeview.show_ignored
   self.cache = {}
+  self.expanded = {}
   self.tooltip = { x = 0, y = 0, begin = 0, alpha = 0 }
   self.last_scroll_y = 0
 
   self.item_icon_width = 0
   self.item_text_spacing = 0
+  self.watches = { }
 end
 
 
@@ -66,34 +78,57 @@ function TreeView:set_target_size(axis, value)
 end
 
 
-function TreeView:get_cached(dir, item, dirname)
-  local dir_cache = self.cache[dirname]
-  if not dir_cache then
-    dir_cache = {}
-    self.cache[dirname] = dir_cache
-  end
-  -- to discriminate top directories from regular files or subdirectories
-  -- we add ':' at the end of the top directories' filename. it will be
-  -- used only to identify the entry into the cache.
-  local cache_name = item.filename .. (item.topdir and ":" or "")
-  local t = dir_cache[cache_name]
-  if not t or t.type ~= item.type then
-    t = {}
-    local basename = common.basename(item.filename)
-    if item.topdir then
-      t.filename = basename
-      t.expanded = true
-      t.depth = 0
-      t.abs_filename = dirname
+
+function TreeView:get_cached(project, path)
+  local t = self.cache[path]
+  if not t then
+    if not self.watches[project] then self.watches[project] = Dirwatch.new() end
+    local truncated = path:sub(#project.path + 2)
+    local basename = common.basename(path)
+    local info
+    if self.show_ignored then
+      info = system.get_file_info(path)
     else
-      t.filename = item.filename
-      t.depth = get_depth(item.filename)
-      t.abs_filename = dirname .. PATHSEP .. item.filename
+      info = project:get_file_info(path)
     end
-    t.name = basename
-    t.type = item.type
-    t.dir_name = dir.name -- points to top level "dir" item
-    dir_cache[cache_name] = t
+    if not info then return nil end
+    t = {
+      filename = basename,
+      depth = get_depth(truncated),
+      abs_filename = path,
+      project = project,
+      name = basename,
+      type = info.type,
+      project = project,
+      ignored = self.show_ignored and project:is_ignored(info, path)
+    }
+    if self.expanded[path] ~= nil then 
+      t.expanded = self.expanded[path]
+    else 
+      t.expanded = (info.type == "dir" and #truncated <= 1) 
+    end
+    if t.expanded then self.watches[project]:watch(path) end
+    self.cache[path] = t
+  end
+  if t.expanded and t.type == "dir" and not t.files then
+    t.files = {}
+    for i, file in ipairs(system.list_dir(path)) do
+      local l = path .. PATHSEP .. file
+      local f
+      if self.show_ignored then
+        f = system.get_file_info(l)
+      else
+        f = project:get_file_info(l)
+      end
+      if f and f.type then
+        f.name = file
+        f.abs_filename = l
+        f.ignored = self.show_ignored and project:is_ignored(f, l)
+        table.insert(t.files, f)
+      end
+      self.cache[l] = nil
+    end
+    table.sort(t.files, function(a, b) return system.path_compare(a.name, a.type, b.name, b.type) end)
   end
   return t
 end
@@ -109,66 +144,29 @@ function TreeView:get_item_height()
 end
 
 
-function TreeView:invalidate_cache(dirname)
-  for _, v in pairs(self.cache[dirname]) do
-    v.skip = nil
-  end
-end
-
-
-function TreeView:check_cache()
-  for i = 1, #core.project_directories do
-    local dir = core.project_directories[i]
-    -- invalidate cache's skip values if directory is declared dirty
-    if dir.is_dirty and self.cache[dir.name] then
-      self:invalidate_cache(dir.name)
+function TreeView:get_items(project, path, x, y, w, h)
+  local dir = self:get_cached(project, path)
+  coroutine.yield(dir, x, y, w, h)
+  local count_lines = 1
+  if dir and dir.files and dir.expanded then
+    for i, file in ipairs(dir.files) do
+      if self.show_hidden or not file.name:find("^%.") then
+        count_lines = count_lines + self:get_items(project, path .. PATHSEP .. file.name, x, y + count_lines * h, w, h)
+      end
     end
-    dir.is_dirty = false
   end
+  return count_lines
 end
 
 
 function TreeView:each_item()
   return coroutine.wrap(function()
-    self:check_cache()
     local count_lines = 0
     local ox, oy = self:get_content_offset()
-    local y = oy + style.padding.y
-    local w = self.size.x
     local h = self:get_item_height()
-
-    for k = 1, #core.project_directories do
-      local dir = core.project_directories[k]
-      local dir_cached = self:get_cached(dir, dir.item, dir.name)
-      coroutine.yield(dir_cached, ox, y, w, h)
-      count_lines = count_lines + 1
-      y = y + h
-      local i = 1
-      if dir.files then -- if consumed max sys file descriptors this can be nil
-        while i <= #dir.files and dir_cached.expanded do
-          local item = dir.files[i]
-          local cached = self:get_cached(dir, item, dir.name)
-
-          coroutine.yield(cached, ox, y, w, h)
-          count_lines = count_lines + 1
-          y = y + h
-          i = i + 1
-
-          if not cached.expanded then
-            if cached.skip then
-              i = cached.skip
-            else
-              local depth = cached.depth
-              while i <= #dir.files do
-                if get_depth(dir.files[i].filename) <= depth then break end
-                i = i + 1
-              end
-              cached.skip = i
-            end
-          end
-        end -- while files
-      end
-    end -- for directories
+    for k, project in ipairs(core.projects) do
+      count_lines = count_lines + self:get_items(project, project.path, ox, oy + style.padding.y + h * count_lines, self.size.x, h)
+    end
     self.count_lines = count_lines
   end)
 end
@@ -372,6 +370,8 @@ function TreeView:get_item_icon(item, active, hovered)
   local color = style.text
   if active or hovered then
     color = style.accent
+  elseif item.ignored then
+    color = style.dim
   end
   return character, font, color
 end
@@ -382,6 +382,8 @@ function TreeView:get_item_text(item, active, hovered)
   local color = style.text
   if active or hovered then
     color = style.accent
+  elseif item.ignored then
+    color = style.dim
   end
   return text, font, color
 end
@@ -513,18 +515,16 @@ function TreeView:toggle_expand(toggle, item)
     else
       item.expanded = not item.expanded
     end
-    local hovered_dir = core.project_dir_by_name(item.dir_name)
-    if hovered_dir and hovered_dir.files_limit then
-      core.update_project_subdir(hovered_dir, item.depth == 0 and "" or item.filename, item.expanded)
+    self.expanded[item.abs_filename] = item.expanded
+    if self.watches[item.project] then
+      self.watches[item.project]:watch(item.abs_filename, item.expanded)
     end
   end
 end
 
-
 function TreeView:open_doc(filename)
   core.root_view:open_doc(core.open_doc(filename))
 end
-
 
 -- init
 local view = TreeView()
@@ -551,38 +551,24 @@ if config.plugins.toolbarview ~= false and toolbar_plugin then
   })
 end
 
--- Add a context menu to the treeview
-local menu = ContextMenu()
 
-local on_view_mouse_pressed = RootView.on_view_mouse_pressed
-local on_mouse_moved = RootView.on_mouse_moved
-local root_view_update = RootView.update
-local root_view_draw = RootView.draw
-
-function RootView:on_mouse_moved(...)
-  if menu:on_mouse_moved(...) then return end
-  on_mouse_moved(self, ...)
+local old_remove_project = core.remove_project
+function core.remove_project(project, force)
+  local project = old_remove_project(project, force)
+  view.cache = {}
+  view.watches[project] = nil
 end
 
-function RootView.on_view_mouse_pressed(button, x, y, clicks)
-  -- We give the priority to the menu to process mouse pressed events.
-  if button == "right" then
-    view.tooltip.alpha = 0
-    view.tooltip.x, view.tooltip.y = nil, nil
+core.add_thread(function()
+  while true do
+    for k,v in pairs(view.watches) do
+      v:check(function(directory)
+        view.cache[directory] = nil
+      end)
+    end
+    coroutine.yield(0.01)
   end
-  local handled = menu:on_mouse_pressed(button, x, y, clicks)
-  return handled or on_view_mouse_pressed(button, x, y, clicks)
-end
-
-function RootView:update(...)
-  root_view_update(self, ...)
-  menu:update()
-end
-
-function RootView:draw(...)
-  root_view_draw(self, ...)
-  menu:draw()
-end
+end)
 
 local on_quit_project = core.on_quit_project
 function core.on_quit_project()
@@ -590,61 +576,114 @@ function core.on_quit_project()
   on_quit_project()
 end
 
-local function is_project_folder(path)
-  for _,dir in pairs(core.project_directories) do
-    if dir.name == path then
-      return true
-    end
-  end
-  return false
+local function is_project_folder(item)
+  return item.abs_filename == item.project.path
 end
 
 local function is_primary_project_folder(path)
-  return core.project_dir == path
+  return core.root_project().path == path
 end
 
 
 local function treeitem() return view.hovered_item or view.selected_item end
 
-
-menu:register(function() return core.active_view:is(TreeView) and treeitem() end, {
-  { text = "Open in System", command = "treeview:open-in-system" },
-  ContextMenu.DIVIDER
-})
-
-menu:register(
-  function()
-    local item = treeitem()
-    return core.active_view:is(TreeView) and item and not is_project_folder(item.abs_filename)
-  end,
-  {
+function TreeView:on_context_menu()
+  return { items = {
+    { text = "Open in System", command = "treeview:open-in-system" },
+    ContextMenu.DIVIDER,
     { text = "Rename", command = "treeview:rename" },
     { text = "Delete", command = "treeview:delete" },
-  }
-)
-
-menu:register(
-  function()
-    local item = treeitem()
-    return core.active_view:is(TreeView) and item and item.type == "dir"
-  end,
-  {
     { text = "New File", command = "treeview:new-file" },
     { text = "New Folder", command = "treeview:new-folder" },
-  }
-)
-
-menu:register(
-  function()
-    local item = treeitem()
-    return core.active_view:is(TreeView) and item
-      and not is_primary_project_folder(item.abs_filename)
-      and is_project_folder(item.abs_filename)
-  end,
-  {
     { text = "Remove directory", command = "treeview:remove-project-directory" },
-  }
-)
+    { text = "Find in Directory", command = "treeview:search-in-directory" }
+  } }, self
+end
+
+local projectsearch = pcall(require, "plugins.projectsearch")
+if projectsearch then
+  command.add(function()
+    return view.hovered_item and view.hovered_item.type == "dir"
+  end, {
+    ["treeview:search-in-directory"] = function(item)
+      command.perform("project-search:find", view.hovered_item.abs_filename)
+    end
+  })
+end
+
+command.add(function()
+  local item = treeitem()
+  return item and not is_project_folder(item) and core.active_view == view, item
+end, {
+  ["treeview:delete"] = function(item)
+    local filename = item.abs_filename
+    local relfilename = item.filename
+    if item.project ~= core.root_project() then
+      -- add secondary project dirs names to the file path to show
+      relfilename = common.basename(item.abs_filename) .. PATHSEP .. relfilename
+    end
+    local file_info = system.get_file_info(filename)
+    local file_type = file_info.type == "dir" and "Directory" or "File"
+    -- Ask before deleting
+    local opt = {
+      { text = "Yes", default_yes = true },
+      { text = "No", default_no = true }
+    }
+    core.nag_view:show(
+      string.format("Delete %s", file_type),
+      string.format(
+        "Are you sure you want to delete the %s?\n%s: %s",
+        file_type:lower(), file_type, relfilename
+      ),
+      opt,
+      function(item)
+        if item.text == "Yes" then
+          if file_info.type == "dir" then
+            local deleted, error, path = common.rm(filename, true)
+            if not deleted then
+              core.error("Error: %s - \"%s\" ", error, path)
+              return
+            end
+          else
+            local removed, error = os.remove(filename)
+            if not removed then
+              core.error("Error: %s - \"%s\"", error, filename)
+              return
+            end
+          end
+          core.log("Deleted \"%s\"", filename)
+        end
+      end
+    )
+  end,
+
+  ["treeview:rename"] = function(item)
+    local old_filename = core.normalize_to_project_dir(item.abs_filename)
+    local old_abs_filename = item.abs_filename
+    core.command_view:enter("Rename", {
+      text = old_filename,
+      submit = function(filename)
+        local abs_filename = item.project:absolute_path(filename)
+        local res, err = os.rename(old_abs_filename, abs_filename)
+        if res then -- successfully renamed
+          for _, doc in ipairs(core.docs) do
+            if doc.abs_filename and old_abs_filename == doc.abs_filename then
+              doc:set_filename(filename, abs_filename) -- make doc point to the new filename
+              doc:reset_syntax()
+              break -- only first needed
+            end
+          end
+          core.log("Renamed \"%s\" to \"%s\"", old_filename, filename)
+        else
+          core.error("Error while renaming \"%s\" to \"%s\": %s", old_abs_filename, abs_filename, err)
+        end
+      end,
+      suggest = function(text)
+        return common.path_suggest(text, item.project and item.project.path)
+      end
+    })
+  end
+})
 
 local previous_view = nil
 
@@ -652,6 +691,16 @@ local previous_view = nil
 command.add(nil, {
   ["treeview:toggle"] = function()
     view.visible = not view.visible
+  end,
+
+  ["treeview:toggle-hidden"] = function()
+    view.show_hidden = not view.show_hidden
+    view.cache = {}
+  end,
+
+  ["treeview:toggle-ignored"] = function()
+    view.show_ignored = not view.show_ignored
+    view.cache = {}
   end,
 
   ["treeview:toggle-focus"] = function()
@@ -680,10 +729,7 @@ command.add(nil, {
   end
 })
 
-command.add(
-  function()
-    return not menu.show_context_menu and core.active_view:extends(TreeView), TreeView
-  end, {
+command.add(TreeView, {
   ["treeview:next"] = function()
     local item, _, item_y = view:get_next(view.selected_item)
     view:set_selection(item, item_y)
@@ -750,207 +796,93 @@ command.add(
       view:toggle_expand(true)
     end
   end,
-
-  ["treeview-context:show"] = function()
-    if view.hovered_item then
-      menu:show(core.root_view.mouse.x, core.root_view.mouse.y)
-      return
-    end
-
-    local item = view.selected_item
-    if not item then return end
-
-    local x, y
-    for _i, _x, _y, _w, _h in view:each_item() do
-      if _i == item then
-        x = _x + _w / 2
-        y = _y + _h / 2
-        break
-      end
-    end
-    menu:show(x, y)
-  end
 })
 
 
 command.add(
-  function()
+  function(active_view)
     local item = treeitem()
-    return item ~= nil and (core.active_view == view or menu.show_context_menu), item
+    return item ~= nil and (active_view or core.active_view) == view, item
   end, {
-  ["treeview:delete"] = function(item)
-    local filename = item.abs_filename
-    local relfilename = item.filename
-    if item.dir_name ~= core.project_dir then
-      -- add secondary project dirs names to the file path to show
-      relfilename = common.basename(item.dir_name) .. PATHSEP .. relfilename
-    end
-    local file_info = system.get_file_info(filename)
-    local file_type = file_info.type == "dir" and "Directory" or "File"
-    -- Ask before deleting
-    local opt = {
-      { text = "Yes", default_yes = true },
-      { text = "No", default_no = true }
-    }
-    core.nag_view:show(
-      string.format("Delete %s", file_type),
-      string.format(
-        "Are you sure you want to delete the %s?\n%s: %s",
-        file_type:lower(), file_type, relfilename
-      ),
-      opt,
-      function(item)
-        if item.text == "Yes" then
-          if file_info.type == "dir" then
-            local deleted, error, path = common.rm(filename, true)
-            if not deleted then
-              core.error("Error: %s - \"%s\" ", error, path)
-              return
-            end
-          else
-            local removed, error = os.remove(filename)
-            if not removed then
-              core.error("Error: %s - \"%s\"", error, filename)
-              return
-            end
-          end
-          core.log("Deleted \"%s\"", filename)
-        end
-      end
-    )
-  end,
-
-  ["treeview:rename"] = function(item)
-    local old_filename = item.filename
-    local old_abs_filename = item.abs_filename
-    core.command_view:enter("Rename", {
-      text = old_filename,
-      submit = function(filename)
-        local abs_filename = filename
-        if not common.is_absolute_path(filename) then
-          abs_filename = item.dir_name .. PATHSEP .. filename
-        end
-        local res, err = os.rename(old_abs_filename, abs_filename)
-        if res then -- successfully renamed
-          for _, doc in ipairs(core.docs) do
-            if doc.abs_filename and old_abs_filename == doc.abs_filename then
-              doc:set_filename(filename, abs_filename) -- make doc point to the new filename
-              doc:reset_syntax()
-              break -- only first needed
-            end
-          end
-          core.log("Renamed \"%s\" to \"%s\"", old_filename, filename)
-        else
-          core.error("Error while renaming \"%s\" to \"%s\": %s", old_abs_filename, abs_filename, err)
-        end
-      end,
-      suggest = function(text)
-        return common.path_suggest(text, item.dir_name)
-      end
-    })
-  end,
 
   ["treeview:new-file"] = function(item)
     local text
-    if not is_project_folder(item.abs_filename) then
-      text = item.filename .. PATHSEP
+    if not is_project_folder(item) then
+      if item.type == "dir" then
+        text = item.project:normalize_path(item.abs_filename) .. PATHSEP
+      elseif item.type == "file" then
+        text = item.project:normalize_path(common.dirname(item.abs_filename)) .. PATHSEP
+      end
     end
     core.command_view:enter("Filename", {
       text = text,
       submit = function(filename)
-        local doc_filename = item.dir_name .. PATHSEP .. filename
-        core.log(doc_filename)
-        local file = io.open(doc_filename, "a+")
-        file:write("")
+        local doc_filename = item.project:absolute_path(filename)
+        local file, err = io.open(doc_filename, "a+")
+        if not file then
+          core.error("Error: unable to create a new file in \"%s\": %s", doc_filename, err)
+          return
+        end
         file:close()
         view:open_doc(doc_filename)
         core.log("Created %s", doc_filename)
       end,
       suggest = function(text)
-        return common.path_suggest(text, item.dir_name)
+        return common.path_suggest(text, item.project and item.project.path)
       end
     })
   end,
 
   ["treeview:new-folder"] = function(item)
     local text
-    if not is_project_folder(item.abs_filename) then
-      text = item.filename .. PATHSEP
+    if not is_project_folder(item) then
+      if item.type == "dir" then
+        text = item.project:normalize_path(item.abs_filename) .. PATHSEP
+      elseif item.type == "file" then
+        text = item.project:normalize_path(common.dirname(item.abs_filename)) .. PATHSEP
+      end
     end
     core.command_view:enter("Folder Name", {
       text = text,
       submit = function(filename)
-        local dir_path = item.dir_name .. PATHSEP .. filename
+        local dir_path = item.project:absolute_path(filename)
         common.mkdirp(dir_path)
         core.log("Created %s", dir_path)
       end,
       suggest = function(text)
-        return common.path_suggest(text, item.dir_name)
+        return common.path_suggest(text, item.project and item.project.path)
       end
     })
   end,
 
   ["treeview:open-in-system"] = function(item)
     if PLATFORM == "Windows" then
-      system.exec(string.format("start \"\" %q", item.abs_filename))
+      process.start({ "start", "", item.abs_filename }, { detach = true })
     elseif string.find(PLATFORM, "Mac") then
-      system.exec(string.format("open %q", item.abs_filename))
+      process.start({ "open", item.abs_filename }, { detach = true })
     elseif PLATFORM == "Linux" or string.find(PLATFORM, "BSD") then
-      system.exec(string.format("xdg-open %q", item.abs_filename))
+      process.start({ "xdg-open", item.abs_filename }, { detach = true })
     end
   end
 })
 
-local projectsearch = pcall(require, "plugins.projectsearch")
-if projectsearch then
-  menu:register(function()
-    local item = treeitem()
-    return item and item.type == "dir"
-  end, {
-    { text = "Find in directory", command = "treeview:search-in-directory" }
-  })
-  command.add(function()
-    return view.hovered_item and view.hovered_item.type == "dir"
-  end, {
-    ["treeview:search-in-directory"] = function(item)
-      command.perform("project-search:find", view.hovered_item.abs_filename)
-    end
-  })
-end
-
 command.add(function()
     local item = treeitem()
     return item
-           and not is_primary_project_folder(item.abs_filename)
-           and is_project_folder(item.abs_filename), item
+      and not is_primary_project_folder(item.abs_filename)
+      and is_project_folder(item), item
   end, {
   ["treeview:remove-project-directory"] = function(item)
-    core.remove_project_directory(item.dir_name)
+    core.remove_project(item.project)
   end,
 })
 
-
-command.add(
-  function()
-    return menu.show_context_menu == true and core.active_view:is(TreeView)
-  end, {
-  ["treeview-context:focus-previous"] = function()
-    menu:focus_previous()
-  end,
-  ["treeview-context:focus-next"] = function()
-    menu:focus_next()
-  end,
-  ["treeview-context:hide"] = function()
-    menu:hide()
-  end,
-  ["treeview-context:on-selected"] = function()
-    menu:call_selected_item()
-  end,
-})
 
 
 keymap.add {
   ["ctrl+\\"]     = "treeview:toggle",
+  ["ctrl+h"]      = "treeview:toggle-hidden",
+  ["ctrl+i"]      = "treeview:toggle-ignored",
   ["up"]          = "treeview:previous",
   ["down"]        = "treeview:next",
   ["left"]        = "treeview:collapse",
@@ -963,15 +895,6 @@ keymap.add {
   ["mclick"]      = "treeview:select",
   ["ctrl+lclick"] = "treeview:new-folder"
 }
-
-keymap.add {
-  ["menu"]   = "treeview-context:show",
-  ["return"] = "treeview-context:on-selected",
-  ["up"]     = "treeview-context:focus-previous",
-  ["down"]   = "treeview-context:focus-next",
-  ["escape"] = "treeview-context:hide"
-}
-
 
 -- The config specification used by gui generators
 config.plugins.treeview.config_spec = {
@@ -1012,6 +935,5 @@ config.plugins.treeview.config_spec = {
 -- Return the treeview with toolbar and contextmenu to allow
 -- user or plugin modifications
 view.toolbar = toolbar_view
-view.contextmenu = menu
 
 return view

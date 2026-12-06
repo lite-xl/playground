@@ -5,18 +5,19 @@
 #include <lua.h>
 #include <lauxlib.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <emscripten.h>
 
+#include "custom_events.h"
+
 #define PROMISE_UPDATE_HANDLER "wasm_promise_update_handler"
+#define PROMISE_UPDATE_EVENT "wasm_promise_update"
 
 EMSCRIPTEN_KEEPALIVE
 int wasm_promise_update_handler(unsigned long promise_id) {
-  SDL_Event ev = { 0 };
-  ev.type = SDL_USEREVENT;
-  ev.user.timestamp = SDL_GetTicks();
-  SDL_PushEvent(&ev);
-  return 1;
+  // wake up the event loop; the event itself carries no data
+  CustomEvent ev = { 0 };
+  return push_custom_event(PROMISE_UPDATE_EVENT, &ev) ? 1 : 0;
 }
 
 static int deserialize(lua_State *L, const char *str, size_t size) {
@@ -182,6 +183,9 @@ static luaL_Reg lib[] = {
 };
 
 int luaopen_wasm(lua_State* L) {
+  if (!register_custom_event(PROMISE_UPDATE_EVENT, NULL)) {
+    return luaL_error(L, "Unable to register custom wasm event: %s", SDL_GetError());
+  }
   EM_ASM(Module.promises = new PromiseRegistry(Module.cwrap(UTF8ToString($0))), PROMISE_UPDATE_HANDLER);
   luaL_newlib(L, lib);
   return 1;

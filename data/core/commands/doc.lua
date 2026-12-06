@@ -254,6 +254,9 @@ local commands = {
 
   ["doc:paste"] = function(dv)
     local clipboard = system.get_clipboard()
+    if not clipboard or clipboard == "" then
+    	return
+    end
     -- If the clipboard has changed since our last look, use that instead
     if core.cursor_clipboard["full"] ~= clipboard then
       core.cursor_clipboard = {}
@@ -580,6 +583,7 @@ local commands = {
     elseif last_doc and last_doc.filename then
       local dirname, filename = core.last_active_view.doc.abs_filename:match("(.*)[/\\](.+)$")
       text = core.normalize_to_project_dir(dirname) .. PATHSEP
+      if text == core.root_project().path then text = "" end
     end
     core.command_view:enter("Save As", {
       text = text,

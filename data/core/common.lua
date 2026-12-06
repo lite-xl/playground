@@ -152,20 +152,25 @@ end
 
 
 local function compare_score(a, b)
+  if a.score == b.score then
+    return a.text < b.text
+  end
   return a.score > b.score
 end
 
 local function fuzzy_match_items(items, needle, files)
   local res = {}
+  needle = (PLATFORM == "Windows" and files) and needle:gsub('/', PATHSEP) or needle
   for _, item in ipairs(items) do
-    local score = system.fuzzy_match(tostring(item), needle, files)
+    local text = tostring(item)
+    local score = system.fuzzy_match(text, needle, files)
     if score then
-      table.insert(res, { text = item, score = score })
+      table.insert(res, { item = item, text = text, score = score })
     end
   end
   table.sort(res, compare_score)
   for i, item in ipairs(res) do
-    res[i] = item.text
+    res[i] = item.item
   end
   return res
 end
@@ -178,9 +183,9 @@ end
 ---order of similarity is returned.
 ---@param haystack string
 ---@param needle string
----@param files boolean If true, the matching process will be performed in reverse to better match paths.
+---@param files? boolean If true, the matching process will be performed in reverse to better match paths.
 ---@return number
----@overload fun(haystack: string[], needle: string, files: boolean): string[]
+---@overload fun(haystack: string[], needle: string, files?: boolean): string[]
 function common.fuzzy_match(haystack, needle, files)
   if type(haystack) == "table" then
     return fuzzy_match_items(haystack, needle, files)
@@ -226,7 +231,12 @@ function common.path_suggest(text, root)
   if root and root:sub(-1) ~= PATHSEP then
     root = root .. PATHSEP
   end
-  local path, name = text:match("^(.-)([^"..PATHSEP.."]*)$")
+
+  local pathsep = PATHSEP
+  if PLATFORM == "Windows" then
+    pathsep = "\\/"
+  end
+  local path = text:match("^(.-)[^"..pathsep.."]*$")
   local clean_dotslash = false
   -- ignore root if path is absolute
   local is_absolute = common.is_absolute_path(text)
@@ -277,10 +287,11 @@ end
 
 ---Returns a list of directories that are related to a path.
 ---@param text string The input path.
+---@param root string The root directory.
 ---@return string[]
-function common.dir_path_suggest(text)
+function common.dir_path_suggest(text, root)
   local path, name = text:match("^(.-)([^"..PATHSEP.."]*)$")
-  local files = system.list_dir(path == "" and "." or path) or {}
+  local files = system.list_dir(path == "" and root or path) or {}
   local res = {}
   for _, file in ipairs(files) do
     file = path .. file
@@ -479,12 +490,7 @@ end
 ---@return string
 function common.home_encode(text)
   if HOME and string.find(text, HOME, 1, true) == 1 then
-    local dir_pos = #HOME + 1
-    -- ensure we don't replace if the text is just "$HOME" or "$HOME/" so
-    -- it must have a "/" following the $HOME and some characters following.
-    if string.find(text, PATHSEP, dir_pos, true) == dir_pos and #text > dir_pos then
-      return "~" .. text:sub(dir_pos)
-    end
+    return "~" .. text:sub(#HOME + 1)
   end
   return text
 end

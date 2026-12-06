@@ -1,14 +1,15 @@
--- mod-version:3
+-- mod-version:4
 
 -- This is a modification of the workspace plugin that supports autosync better.
-
 local core = require "core"
 local config = require "core.config"
 local common = require "core.common"
 local DocView = require "core.docview"
 local LogView = require "core.logview"
 local RootView = require "core.rootview"
+local storage = require "core.storage"
 
+local STORAGE_MODULE = "ws"
 
 config.plugins.wasm_workspace = common.merge({
   -- keep the last n workspace files for a project
@@ -28,25 +29,14 @@ config.plugins.wasm_workspace = common.merge({
   },
 }, config.plugins.wasm_workspace)
 
-
-local function workspace_files_for(project_dir)
+local function workspace_keys_for(project_dir)
   local basename = common.basename(project_dir)
-  local workspace_dir = USERDIR .. PATHSEP .. "ws"
-  local info_wsdir = system.get_file_info(workspace_dir)
-  if not info_wsdir then
-    local ok, err = system.mkdir(workspace_dir)
-    if not ok then
-      error("cannot create workspace directory: \"" .. err .. "\"")
-    end
-  end
   return coroutine.wrap(function()
-    local files = system.list_dir(workspace_dir) or {}
-    local n = #basename
-    for _, file in ipairs(files) do
-      if file:sub(1, n) == basename then
-        local id = tonumber(file:sub(n + 1):match("^-(%d+)$"))
+    for _, key in ipairs(storage.keys(STORAGE_MODULE) or {}) do
+      if key:sub(1, #basename) == basename then
+        local id = tonumber(key:sub(#basename + 1):match("^-(%d+)$"))
         if id then
-          coroutine.yield(workspace_dir .. PATHSEP .. file, id)
+          coroutine.yield(key, id)
         end
       end
     end
@@ -54,34 +44,21 @@ local function workspace_files_for(project_dir)
 end
 
 
-local function consume_workspace_file(project_dir)
-  -- consume the latest workspace file
-  local latest_file, latest_id = nil, -1
-  for filename, id in workspace_files_for(project_dir) do
+local function consume_workspace(project_dir)
+  -- consume the latest workspace
+  local latest_key, latest_id = nil, -1
+  for key, id in workspace_keys_for(project_dir) do
     if id > latest_id then
-      latest_file = filename
+      latest_key = key
       latest_id = id
     end
   end
-  if not latest_file then return end
-  local load_f = loadfile(latest_file)
-  local workspace = load_f and load_f()
+  if not latest_key then return end
+  local workspace = storage.load(STORAGE_MODULE, latest_key)
   if workspace and workspace.path == project_dir then
-    os.remove(latest_file)
+    storage.clear(STORAGE_MODULE, latest_key)
     return workspace
   end
-end
-
-
-local function get_workspace_filename(project_dir)
-  local id_list = {}
-  for filename, id in workspace_files_for(project_dir) do
-    id_list[#id_list + 1] = { filename = filename, id = id }
-  end
-  table.sort(id_list, function (a, b) return a.id > b.id end)
-  local id = #id_list == 0 and 1 or (id_list[1].id + 1)
-  local basename = common.basename(project_dir)
-  return USERDIR .. PATHSEP .. "ws" .. PATHSEP .. basename .. "-" .. tostring(id), id_list
 end
 
 
@@ -214,35 +191,35 @@ end
 
 
 local function save_directories()
-  local project_dir = core.project_dir
+  local project_dir = core.root_project().path
   local dir_list = {}
-  for i = 1, #core.project_directories do
-    dir_list[#dir_list + 1] = common.relative_path(project_dir, core.project_directories[i].name)
+  for i = 2, #core.projects do
+    dir_list[#dir_list + 1] = common.relative_path(project_dir, core.projects[i].path)
   end
   return dir_list
 end
 
 
 local function save_workspace()
-  local root = get_unlocked_root(core.root_view.root_node)
-  local workspace_filename, files = get_workspace_filename(core.project_dir)
-  local remove = #files - config.plugins.wasm_workspace.keep_last_workspaces + 1
+  local project_dir = common.basename(core.root_project().path)
+  local id_list = {}
+  for key, id in workspace_keys_for(project_dir) do
+    id_list[#id_list + 1] = { key = key, id = id }
+  end
+  table.sort(id_list, function (a, b) return a.id > b.id end)
+  local id = #id_list == 0 and 1 or (id_list[1].id + 1)
+  local remove = #id_list - config.plugins.wasm_workspace.keep_last_workspaces + 1
   for _ = 1, remove do
-    local file = table.remove(files)
-    os.remove(file.filename)
+    local entry = table.remove(id_list)
+    storage.clear(STORAGE_MODULE, entry.key)
   end
-  local fp = io.open(workspace_filename, "w")
-  if fp then
-    local node_text = common.serialize(save_node(root))
-    local dir_text = common.serialize(save_directories())
-    fp:write(string.format("return { path = %q, documents = %s, directories = %s }\n", core.project_dir, node_text, dir_text))
-    fp:close()
-  end
+  local root = get_unlocked_root(core.root_view.root_node)
+  storage.save(STORAGE_MODULE, project_dir .. "-" .. id, { path = core.root_project().path, documents = save_node(root), directories = save_directories() })
 end
 
 
 local function load_workspace()
-  local workspace = consume_workspace_file(core.project_dir)
+  local workspace = consume_workspace(core.root_project().path)
   if workspace then
     local root = get_unlocked_root(core.root_view.root_node)
     local active_view = load_node(root, workspace.documents)
@@ -250,13 +227,13 @@ local function load_workspace()
       core.set_active_view(active_view)
     end
     local directories = {}
-    for _, project in ipairs(core.project_directories) do
-      directories[project.name] = true
+    for _, project in ipairs(core.projects) do
+      directories[project.path] = true
     end
     for i, dir_name in ipairs(workspace.directories) do
       local dir = system.absolute_path(dir_name)
       if not directories[dir] then
-        core.add_project_directory(dir)
+        core.add_project(dir)
       end
     end
   end
@@ -276,17 +253,19 @@ function core.run(...)
   if #core.docs == 0 then
     core.try(load_workspace)
 
-    local on_quit_project = core.on_quit_project
-    function core.on_quit_project()
+    local set_project = core.set_project
+    function core.set_project(project)
       core.try(save_workspace)
-      on_quit_project()
-    end
-
-    local on_enter_project = core.on_enter_project
-    function core.on_enter_project(new_dir)
-      on_enter_project(new_dir)
+      local project = set_project(project)
       core.try(load_workspace)
+      return project
     end
+    local exit = core.exit
+    function core.exit(quit_fn, force)
+      if force then core.try(save_workspace) end
+      exit(quit_fn, force)
+    end
+    
   end
 
   core.run = run

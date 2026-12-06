@@ -1,4 +1,4 @@
---mod-version:3
+--mod-version:4
 
 -- This plugin allows users to upload their local files onto the website,
 -- or download whatever that is on their browser.
@@ -21,7 +21,7 @@ local POPUP_WIDTH = 64
 
 local function suggest_directory(text)
   text = common.home_expand(text)
-  local basedir = common.dirname(core.project_dir)
+  local basedir = common.dirname(core.root_project().path)
   return common.home_encode_list((basedir and text == basedir .. PATHSEP or text == "") and
     core.recent_projects or common.dir_path_suggest(text))
 end
@@ -186,10 +186,12 @@ command.add(nil, {
       download_file(path)
     else
       local files = {}
-      for dir, item in core.get_project_files() do
-        if item.type == "file" then
-          local path = (dir == core.project_dir and "" or dir .. PATHSEP)
-          table.insert(files, common.home_encode(path .. item.filename))
+      local root = core.root_project()
+      for _, project in ipairs(core.projects) do
+        for _, item in project:files() do
+          -- item.filename is absolute; show root project files relative to the root
+          local path = project == root and common.relative_path(root.path, item.filename) or item.filename
+          table.insert(files, common.home_encode(path))
         end
       end
       core.command_view:enter("Source file", {

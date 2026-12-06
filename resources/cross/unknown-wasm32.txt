@@ -1,5 +1,5 @@
 # cross file for WASM.
-# use this file by running meson setup --cross-file resources/cross/unknwon-wasm32.txt <builddir>
+# use this file by running meson setup --cross-file resources/cross/unknown-wasm32.txt <builddir>
 
 [constants]
 
@@ -16,7 +16,6 @@ ar = toolchain / 'emar'
 strip = toolchain / 'emstrip'
 cmake = [toolchain / 'emmake', 'cmake']
 pkg-config = [toolchain / 'emconfigure', 'pkg-config']
-sdl2-config = [toolchain / 'emconfigure', 'sdl2-config']
 file_packager = ['python3', toolchain / 'tools/file_packager.py']
 
 

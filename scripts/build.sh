@@ -18,15 +18,23 @@ show_help() {
   echo "   --debug                    Debug this script."
   echo "-f --forcefallback            Force to build dependencies statically."
   echo "-h --help                     Show this help and exit."
-  echo "-d --debug-build              Builds a debug build."
+  echo "-m --mode MODE                Build type (plain,debug,debugoptimized,release,minsize)."
+  echo "                              Default: release."
   echo "-p --prefix PREFIX            Install directory prefix. Default: '/'."
   echo "-B --bundle                   Create an App bundle (macOS only)"
-  echo "-A --addons                   Add in addons"
+  echo "-A --addons                   Install extra plugins."
+  echo "                              Default: If specified, install the welcome plugin."
+  echo "                              An comma-separated list can be specified after this flag"
+  echo "                              to specify a list of plugins to install."
+  echo "                              If this option is not specified, no extra plugins will be installed."
   echo "-P --portable                 Create a portable binary package."
+  echo "-r --reconfigure              Tries to reuse the meson build directory, if possible."
+  echo "                              Default: Deletes the build directory and recreates it."
   echo "-O --pgo                      Use profile guided optimizations (pgo)."
-  echo "-U --windows-lua-utf          Use the UTF8 patch for Lua."
   echo "                              macOS: disabled when used with --bundle,"
   echo "                              Windows: Implicit being the only option."
+  echo "-L --lto [MODE]               Enables Link-Time Optimization (LTO)."
+  echo "                              MODE: [default],thin"
   echo "   --cross-platform PLATFORM  Cross compile for this platform."
   echo "                              The script will find the appropriate"
   echo "                              cross file in 'resources/cross'."
@@ -41,21 +49,26 @@ main() {
   local platform="$(get_platform_name)"
   local arch="$(get_platform_arch)"
   local build_dir
-  local plugins="welcome"
+  local plugins="-Dbundle_plugins="
   local prefix=/
-  local addons
   local build_type="release"
+  local sdl3_version="${SDL3_VERSION:-3.4.20}"
+  local pkg_config_path
+  local cmake_build_type
   local force_fallback
-  local bundle
-  local portable
+  local bundle="-Dbundle=false"
+  local portable="-Dportable=false"
   local pgo
-  local patch_lua
+  local lto
+  local lto_mode
   local cross
   local cross_platform
   local cross_arch
   local cross_file
-
-  local lua_subproject_path
+  local reconfigure
+  local lpm_path
+  local should_reconfigure
+  local destdir="lite-xl"
 
   for i in "$@"; do
     case $i in
@@ -68,8 +81,13 @@ main() {
         shift
         shift
         ;;
-      -d|--debug-build)
-        build_type="debug"
+      -m|--mode)
+        build_type="$2"
+        shift
+        shift
+        ;;
+      -r|--reconfigure)
+        should_reconfigure=true
         shift
         ;;
       --debug)
@@ -86,7 +104,12 @@ main() {
         shift
         ;;
       -A|--addons)
-        addons="1"
+        if [[ -n $2 ]] && [[ $2 != -* ]]; then
+          plugins="-Dbundle_plugins=$2"
+          shift
+        else
+          plugins="-Dbundle_plugins=welcome"
+        fi
         shift
         ;;
       -B|--bundle)
@@ -94,6 +117,7 @@ main() {
           echo "Warning: ignoring --bundle option, works only under macOS."
         else
           bundle="-Dbundle=true"
+          destdir="Lite XL.app"
         fi
         shift
         ;;
@@ -105,8 +129,12 @@ main() {
         pgo="-Db_pgo=generate"
         shift
         ;;
-      -U|--windows-lua-utf)
-        patch_lua="true"
+      -L|--lto)
+        lto="-Db_lto=true"
+        if [[ -n $2 ]] && [[ $2 != -* ]]; then
+          lto_mode="-Db_lto_mode=$2"
+          shift
+        fi
         shift
         ;;
       --cross-arch)
@@ -138,7 +166,7 @@ main() {
     exit 1
   fi
 
-  if [[ $platform == "macos" && -n $bundle && -n $portable ]]; then
+  if [[ $platform == "macos" && $bundle == "-Dbundle=true" && $portable == "-Dportable=true" ]]; then
       echo "Warning: \"bundle\" and \"portable\" specified; excluding portable package."
       portable=""
   fi
@@ -166,10 +194,10 @@ main() {
     arch="${cross_arch:-$arch}"
     cross_file="--cross-file ${cross_file:-resources/cross/$platform-$arch.txt}"
     # reload build_dir because platform and arch might change
-    if [[ "$build_dir" == "" ]]; then
+    if [[ "${build_dir}" == "" ]]; then
       build_dir="$(get_default_build_dir "$platform" "$arch")"
     fi
-  elif [[ "$build_dir" == "" ]]; then
+  elif [[ "${build_dir}" == "" ]]; then
     build_dir="$(get_default_build_dir)"
   fi
 
@@ -186,12 +214,48 @@ main() {
     export LDFLAGS="-mmacosx-version-min=$macos_version_min"
   fi
 
-  rm -rf "${build_dir}"
+  if [[ $should_reconfigure == true ]] && [[ -d "${build_dir}" ]]; then
+    reconfigure="--reconfigure"
+  elif [[ -d "${build_dir}" ]]; then
+    rm -rf "${build_dir}"
+  fi
 
-  if [[ $patch_lua == "true" ]] && [[ ! -z $force_fallback ]]; then
-    # download the subprojects so we can start patching before configure.
-    # this will prevent reconfiguring the project.
-    meson subprojects download
+  mkdir -p "${build_dir}"
+  if [[ -n "$force_fallback" ]]; then
+    # download, build and add SDL3 to the pkgconfig search path
+    pushd "${build_dir}"
+    [[ ! -f "SDL3-$sdl3_version.tar.gz" ]] && curl --insecure -L -o "SDL3-$sdl3_version.tar.gz" \
+      "https://github.com/libsdl-org/SDL/releases/download/release-$sdl3_version/SDL3-$sdl3_version.tar.gz"
+    [[ ! -f "SDL3-$sdl3_version/CMakeLists.txt" ]] && tar -xzf "SDL3-$sdl3_version.tar.gz"
+    case "$build_type" in
+      "release"|"debug") cmake_build_type="$build_type";;
+      "debugoptimized") cmake_build_type="RelWithDebInfo";;
+      "minsize") cmake_build_type="MinSizeRel";;
+      *) cmake_build_type="Release";;
+    esac
+    # use -DCMAKE_INSTALL_LIBDIR to work around possibility of cmake using lib64 instead of lib
+    cmake -S "SDL3-$sdl3_version" -B "SDL3-$sdl3_version/build" -GNinja \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=$([[ -n $lto ]] && echo ON || echo OFF) \
+      -DCMAKE_BUILD_TYPE=$cmake_build_type -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_PREFIX="$(pwd -P)/prefix" \
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSDL_INSTALL=ON -DSDL_INSTALL_DOCS=OFF -DSDL_DEPS_SHARED=ON \
+      -DSDL_DBUS=ON -DSDL_IBUS=ON -DSDL_AUDIO=OFF -DSDL_GPU=OFF -DSDL_RPATH=OFF -DSDL_PIPEWIRE=OFF \
+      -DSDL_CAMERA=OFF -DSDL_JOYSTICK=OFF -DSDL_HAPTIC=OFF -DSDL_HIDAPI=OFF -DSDL_DIALOG=ON -DSDL_X11_XTEST=OFF \
+      -DSDL_POWER=OFF -DSDL_SENSOR=OFF -DSDL_VULKAN=OFF -DSDL_LIBUDEV=OFF -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+      -DSDL_X11=ON -DSDL_WAYLAND=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_VENDOR_INFO=lite-xl
+    cmake --build "SDL3-$sdl3_version/build" && cmake --install "SDL3-$sdl3_version/build"
+    pkg_config_path="--pkg-config-path=$(pwd -P)/prefix/lib/pkgconfig"
+    popd
+  fi
+
+  if [[ -n "$plugins" ]] && [[ -z `command -v lpm` ]]; then
+    mkdir -p "${build_dir}"
+    lpm_path="$(pwd -P)/${build_dir}/lpm$(get_executable_extension)"
+    if [[ ! -e "$lpm_path" ]]; then
+      curl --insecure -L -o "$lpm_path" \
+        "https://github.com/lite-xl/lite-xl-plugin-manager/releases/download/${LPM_VERSION:-latest}/lpm.$(get_platform_tuple)$(get_executable_extension)"
+      chmod u+x "$lpm_path"
+    fi
+    export PATH="$(dirname "$lpm_path"):$PATH"
   fi
 
   CFLAGS=$CFLAGS LDFLAGS=$LDFLAGS meson setup \
@@ -203,26 +267,25 @@ main() {
     $bundle \
     $portable \
     $pgo \
+    $lto \
+    $lto_mode \
+    $plugins \
+    $reconfigure \
+    $pkg_config_path
 
   meson compile -C "${build_dir}"
 
-  cp -r data "${build_dir}/src"
 
   if [[ $pgo != "" ]]; then
+    cp -r data "${build_dir}/src"
     "${build_dir}/src/lite-xl"
     meson configure -Db_pgo=use "${build_dir}"
     meson compile -C "${build_dir}"
-    rm -fr "${build_dir}/data"
+    rm -fr "${build_dir}/src/data"
   fi
 
-  rm -fr $build_dir/src/lite-xl.*p $build_dir/src/*.o
-
-  if [[ $addons != "" ]]; then
-    [[ ! -e "$build_dir/lpm" ]] && curl --insecure -L "https://github.com/lite-xl/lite-xl-plugin-manager/releases/download/v1.2.9/lpm.$(get_platform_tuple)$(get_executable_extension)" -o "$build_dir/lpm$(get_executable_extension)" && chmod +x "$build_dir/lpm$(get_executable_extension)"
-    "$build_dir/lpm$(get_executable_extension)" install --datadir ${build_dir}/src/data --userdir ${build_dir}/src/data --arch $(get_platform_tuple) $plugins --assume-yes; "$build_dir/lpm$(get_executable_extension)" purge --datadir ${build_dir}/src/data --userdir ${build_dir}/src/data && chmod -R a+r ${build_dir}
-  fi
-
-  mv "${build_dir}/src" "${build_dir}/lite-xl"
+  meson install -C "${build_dir}" --destdir "$destdir" \
+    --skip-subprojects=freetype2,lua,pcre2 --no-rebuild
 }
 
 main "$@"

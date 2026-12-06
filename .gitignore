@@ -3,6 +3,7 @@ build*/
 lhelper/
 submodules/
 subprojects/*/
+!subprojects/packagefiles/
 /appimage*
 .vscode
 .cache
@@ -10,6 +11,7 @@ subprojects/*/
 .lite-debug.log
 .run*
 *.diff
+!subprojects/packagefiles/**/*.diff
 *.exe
 *.tar.gz
 *.zip
@@ -27,3 +29,5 @@ github-pages.tar
 !resources/windows/*.diff
 !resources/windows/*.exe.manifest.in
 !resources/macos/*.py
+!scripts/innosetup/lite-xl@*.bmp
+!scripts/innosetup/lite-xl-banner@*.bmp

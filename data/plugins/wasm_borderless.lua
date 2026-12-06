@@ -1,4 +1,4 @@
---mod-version:3
+--mod-version:4
 
 -- This plugin enables borderless mode and hides the window controls
 

@@ -1,4 +1,4 @@
---mod-version:3
+--mod-version:4
 
 -- This plugin adds context menu entries to treeview.
 
@@ -6,7 +6,7 @@ local core = require "core"
 local config = require "core.config"
 local command = require "core.command"
 
-if config.plugins.treeview == false or require("plugins.treeview").contextmenu == nil then
+if config.plugins.treeview == false then
     return
 end
 
@@ -17,59 +17,45 @@ local treeview = require "plugins.treeview"
 local w = system.get_window_size(core.window)
 treeview:set_target_size("x", math.min(config.plugins.treeview.size, w / 100 * 40))
 
--- remove the open in system entry
-for _, items in ipairs(treeview.contextmenu.itemset) do
-    local context_items = items.items
-    local remove = {}
-    for i, item in ipairs(context_items) do
-        remove[i] = item.command == "treeview:open-in-system"
-    end
-    -- remove them
-    local i = 1
-    while i <= #context_items do
-        if remove[i] then
-            table.remove(context_items, i)
-        else
-            i = i + 1
-        end
-    end
-end
-
 -- gets the current treeview item
 local function treeitem()
     return treeview.hovered_item or treeview.selected_item
 end
 
--- register context menu entries
-treeview.contextmenu:register(
-    function()
-        local item = treeitem()
-        return core.active_view == treeview and item and item.type == "dir"
-    end,
-    {
-        ContextMenu.DIVIDER,
-        { text = "Upload Files", command = "wasm-treeview:upload-files" },
-        { text = "Upload Folder", command = "wasm-treeview:upload-directory" },
-        ContextMenu.DIVIDER,
-        { text = "Download Folder", command = "wasm-treeview:download-directory" },
-    }
-)
-treeview.contextmenu:register(
-    function()
-        local item = treeitem()
-        return core.active_view == treeview and item and item.type == "file"
-    end,
-    {
-        ContextMenu.DIVIDER,
-        { text = "Download File", command = "wasm-treeview:download-file" }
-    }
-)
+-- customize the context menu: drop "Open in System" and add upload/download entries
+local old_on_context_menu = treeview.on_context_menu
+function treeview:on_context_menu(...)
+    local args = { old_on_context_menu(self, ...) }
+    local menu = args[1]
+    local items = {}
+    for _, item in ipairs(menu.items) do
+        if item.command ~= "treeview:open-in-system" then
+            -- also drops the divider that followed the removed entry
+            if not (#items == 0 and item == ContextMenu.DIVIDER) then
+                items[#items + 1] = item
+            end
+        end
+    end
+    local item = treeitem()
+    if item and item.type == "dir" then
+        table.insert(items, ContextMenu.DIVIDER)
+        table.insert(items, { text = "Upload Files", command = "wasm-treeview:upload-files" })
+        table.insert(items, { text = "Upload Folder", command = "wasm-treeview:upload-directory" })
+        table.insert(items, ContextMenu.DIVIDER)
+        table.insert(items, { text = "Download Folder", command = "wasm-treeview:download-directory" })
+    elseif item and item.type == "file" then
+        table.insert(items, ContextMenu.DIVIDER)
+        table.insert(items, { text = "Download File", command = "wasm-treeview:download-file" })
+    end
+    menu.items = items
+    return table.unpack(args)
+end
 
 -- register commands to download files
 command.add(
     function()
         local item = treeitem()
-        return item ~= nil and (core.active_view == treeview or treeview.contextmenu.show_context_menu) and item.type == "dir", item
+        return item ~= nil and core.active_view == treeview and item.type == "dir", item
     end,
     {
         ["wasm-treeview:download-directory"] = function(item)
@@ -87,7 +73,7 @@ command.add(
 command.add(
     function()
         local item = treeitem()
-        return item ~= nil and (core.active_view == treeview or treeview.contextmenu.show_context_menu) and item.type == "file", item
+        return item ~= nil and core.active_view == treeview and item.type == "file", item
     end,
     {
         ["wasm-treeview:download-file"] = function(item)

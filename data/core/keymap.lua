@@ -148,9 +148,6 @@ end
 function keymap.add(map, overwrite)
   remove_duplicates(map)
   for stroke, commands in pairs(map) do
-    if macos then
-      stroke = stroke:gsub("%f[%a]ctrl%f[%A]", "cmd")
-    end
     stroke = normalize_stroke(stroke)
     if overwrite then
       if keymap.map[stroke] then
@@ -288,7 +285,6 @@ end
 
 keymap.add_direct {
   ["ctrl+shift+p"] = "core:find-command",
-  ["ctrl+p"] = "core:find-file",
   ["ctrl+o"] = "core:open-file",
   ["ctrl+n"] = "core:new-doc",
   ["ctrl+shift+c"] = "core:change-project-folder",
@@ -344,7 +340,7 @@ keymap.add_direct {
   ["insert"] = "doc:toggle-overwrite",
   ["ctrl+insert"] = "doc:copy",
   ["shift+insert"] = "doc:paste",
-  ["escape"] = { "command:escape", "doc:select-none", "dialog:select-no" },
+  ["escape"] = { "command:escape", "doc:select-none", "context-menu:hide", "dialog:select-no" },
   ["tab"] = { "command:complete", "doc:indent" },
   ["shift+tab"] = "doc:unindent",
   ["backspace"] = "doc:backspace",
@@ -355,7 +351,7 @@ keymap.add_direct {
   ["shift+delete"] = "doc:delete",
   ["ctrl+delete"] = "doc:delete-to-next-word-end",
   ["ctrl+shift+delete"] = "doc:delete-to-next-word-end",
-  ["return"] = { "command:submit", "doc:newline", "dialog:select" },
+  ["return"] = { "command:submit","context-menu:submit", "doc:newline", "dialog:select" },
   ["keypad enter"] = { "command:submit", "doc:newline", "dialog:select" },
   ["ctrl+return"] = "doc:newline-below",
   ["ctrl+shift+return"] = "doc:newline-above",
@@ -375,8 +371,8 @@ keymap.add_direct {
 
   ["left"] = { "doc:move-to-previous-char", "dialog:previous-entry" },
   ["right"] = { "doc:move-to-next-char", "dialog:next-entry"},
-  ["up"] = { "command:select-previous", "doc:move-to-previous-line" },
-  ["down"] = { "command:select-next", "doc:move-to-next-line" },
+  ["up"] = { "command:select-previous", "context-menu:focus-previous", "doc:move-to-previous-line" },
+  ["down"] = { "command:select-next", "context-menu:focus-next", "doc:move-to-next-line" },
   ["ctrl+left"] = "doc:move-to-previous-word-start",
   ["ctrl+right"] = "doc:move-to-next-word-end",
   ["ctrl+["] = "doc:move-to-previous-block-start",
@@ -390,9 +386,11 @@ keymap.add_direct {
 
   ["shift+1lclick"] = "doc:select-to-cursor",
   ["ctrl+1lclick"] = "doc:split-cursor",
-  ["1lclick"] = "doc:set-cursor",
+  ["1lclick"] = { "context-menu:select", "context-menu:hide", "doc:set-cursor" },
   ["2lclick"] = { "doc:set-cursor-word", "emptyview:new-doc", "tabbar:new-doc" },
   ["3lclick"] = "doc:set-cursor-line",
+  ["rclick"] = "context-menu:show",
+  ["menu"] = "context-menu:show",
   ["mclick"] = "doc:paste-primary-selection",
   ["shift+left"] = "doc:select-to-previous-char",
   ["shift+right"] = "doc:select-to-next-char",
