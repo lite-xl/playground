@@ -73,7 +73,15 @@
           typeof WebAssembly.Suspending === "function" &&
           typeof WebAssembly.promising === "function";
         var fallback = "asyncify";
-        var preferred = supportsJSPI ? "jspi" : fallback;
+        var requested = new URLSearchParams(window.location.search).get("asyncmode");
+        var preferred;
+        if (requested === "jspi" && supportsJSPI) {
+          preferred = "jspi";
+        } else if (requested === "asyncify") {
+          preferred = "asyncify";
+        } else {
+          preferred = supportsJSPI ? "jspi" : fallback;
+        }
 
         LiteXL.preferred = preferred;
         LiteXL.fallback = fallback;
