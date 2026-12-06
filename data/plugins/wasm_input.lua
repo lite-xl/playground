@@ -38,6 +38,9 @@ end
 
 local core_set_active_view = core.set_active_view
 function core.set_active_view(view)
+  local changed = view ~= core.active_view
   core_set_active_view(view)
-  wasm.focus_text_input(view:is(DocView))
+  if changed then
+    wasm.focus_text_input(view:supports_text_input())
+  end
 end
