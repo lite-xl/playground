@@ -14,8 +14,12 @@ local ContextMenu = require "core.contextmenu"
 local treeview = require "plugins.treeview"
 
 -- if treeview size is larger than 40% of the screen, hide the thing by default
-local w = system.get_window_size(core.window)
-treeview:set_target_size("x", math.min(config.plugins.treeview.size, w / 100 * 40))
+local core_init = core.init
+function core.init()
+    core_init()
+    local w = system.get_window_size(core.window)
+    treeview:set_target_size("x", math.min(config.plugins.treeview.size, w / 100 * 40))
+end
 
 -- gets the current treeview item
 local function treeitem()
