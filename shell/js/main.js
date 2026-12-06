@@ -3,47 +3,28 @@ import LiteXLFactory from "lite-xl";
 import { $ } from "./utils";
 
 /**
- * Shows one of the overlays.
- * @param {string} overlayName
- */
-function showOverlay(overlayName) {
-  document
-    .querySelectorAll("#overlay div")
-    .forEach(
-      (el) => (el.style.display = el.id === overlayName ? "block" : "none"),
-    );
-  $("#overlay").style.display = "block";
-  $("#canvas").style.display = "none";
-}
-
-/**
- * Hides all overlays.
- */
-function hideOverlay() {
-  $("#overlay").style.display = "none";
-  $("#canvas").style.display = "block";
-}
-
-/**
  * Handles uncaught error.
- * @param {object} module
  * @param {Error} e
  */
-function handleError(module, e) {
+function handleError(e) {
   const text = e?.message || e?.reason || e?.toString() || "Unknown error";
-  if (started) {
-    $("#exit_status").textContent = text;
-    showOverlay("exit_error");
-  } else {
-    module.setStatus(text);
-    showOverlay("loading");
-  }
+  window.LiteXL?.showOverlay(
+    "Oops, Lite XL has crashed!",
+    `
+      <p>${text}</p>
+      <p>Please check the console (F12/Ctrl+Shift+I) for detailed information.</p>
+      <p>You can refresh the page to load Lite XL again.<br />If you continue to face issues, you can try to <a href="./advanced.html">clear the cache.</a></p>
+    `
+  );
   console.error(text);
 }
 
 let started = false;
 
-const Module = AssetModuleFactory({});
+const scriptDir = new URL(".", document.currentScript.src).href;
+const Module = AssetModuleFactory({
+  locateFile: (path, prefix) => (path.endsWith(".json") ? scriptDir : prefix) + path,
+});
 
 Module.preRun = Module.preRun ?? [];
 
@@ -57,7 +38,7 @@ Module.preRun.push((module) => {
   ["/home", "/home/web_user"].forEach((p) => {
     try {
       FS.mkdir(p);
-    } catch (err) {}
+    } catch (err) { }
   });
   module.setStatus("Mounting home directory...");
   FS.mount(IDBFS, { autoPersist: true }, "/home/web_user");
@@ -73,17 +54,23 @@ Module.preRun.push((module) => {
 
 Module.onRuntimeInitialized = () => {
   started = true;
-  hideOverlay();
+  window.LiteXL?.hideOverlay();
   $("#canvas").oncontextmenu = (e) => e.preventDefault();
 };
 
 // attach something to handle Lite XL quitting
 Module.onExit = (status) => {
   if (status === 0) {
-    showOverlay("exit");
+    window.LiteXL?.showOverlay("Oops, Lite XL is closed!", "<p>You can refresh the page to load Lite XL again.</p>");
   } else {
-    $("#exit_status").textContent = `Program exited with status ${status}`;
-    showOverlay("exit_error");
+    window.LiteXL?.showOverlay(
+      "Oops, Lite XL has crashed!",
+      `
+        <p>Program exited with status ${status}</p>
+        <p>Please check the console (F12/Ctrl+Shift+I) for detailed information.</p>
+        <p>You can refresh the page to load Lite XL again.<br />If you continue to face issues, you can try to <a href="./advanced.html">clear the cache.</a></p>
+      `
+    );
   }
 };
 
@@ -108,13 +95,11 @@ function addInput(e) {
 
 // attach canvas to module
 window.addEventListener("load", () => {
-  showOverlay("loading");
   Module["canvas"] = $("#canvas");
 
   // hook up our text input
   const textInput = $("#textinput");
-  const status = $("#status");
-  Module["setStatus"] = (s) => (status.textContent = s ?? "Initializing...");
+  Module["setStatus"] = (s) => window.LiteXL?.setStatus(s ?? "Initializing...");
 
   // ignore composition text, only get end result
   textInput.addEventListener("compositionend", addInput);
@@ -130,8 +115,8 @@ window.addEventListener("load", () => {
     } else if (!e.isComposing) addInput(e);
   });
 
-  window.addEventListener("error", handleError.bind(this, Module));
-  window.addEventListener("unhandledrejection", handleError.bind(this, Module));
+  window.addEventListener("error", handleError);
+  window.addEventListener("unhandledrejection", handleError);
 
   LiteXLFactory(Module)
     .then(() => console.log("Lite XL initialized. Good luck!"))

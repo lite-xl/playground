@@ -13,7 +13,6 @@
     <meta property="og:description" content="Try Lite XL in your Browser!" />
 
     <link rel="stylesheet" href="./css/main.css" />
-    <script src="./main.js"></script>
   </head>
 
   <body>
@@ -30,31 +29,13 @@
       autofocus
     ></textarea>
     <div class="modal" id="overlay">
-      <div class="modal message" id="loading">
-        <h2>Loading...</h2>
-        <p>Status: <span id="status">Loading...</span></p>
-        <p>
+      <div class="modal message" id="overlay-message">
+        <h2 id="overlay-title">Loading...</h2>
+        <p id="overlay-text">
+          Loading Lite XL...
           If this page freezes, please check the console (F12/Ctrl+Shift+I) for
           any errors. <br />
           If you continue to face issues, you can try to
-          <a href="./advanced.html">clear the cache.</a>
-        </p>
-      </div>
-
-      <div class="modal message" id="exit">
-        <h2>Oops, Lite XL is closed!</h2>
-        <p>You can refresh the page to load Lite XL again.</p>
-      </div>
-
-      <div class="modal message" id="exit_error">
-        <h2>Oops, Lite XL has crashed!</h2>
-        <p id="exit_status">Exit Status</p>
-        <p>
-          Please check the console (F12/Ctrl+Shift+I) for detailed information.
-        </p>
-        <p>
-          You can refresh the page to load Lite XL again.
-          <br />If you continue to face issues, you can try to
           <a href="./advanced.html">clear the cache.</a>
         </p>
       </div>
@@ -62,5 +43,62 @@
     <noscript>
       <p>You need to enable JavaScript and WASM for this page to work.</p>
     </noscript>
+    <script>
+      (function () {
+        var LiteXL = (window.LiteXL = window.LiteXL || {});
+        var overlay = document.getElementById("overlay");
+        var overlayTitle = document.getElementById("overlay-title");
+        var overlayText = document.getElementById("overlay-text");
+        var canvas = document.getElementById("canvas");
+
+        LiteXL.showOverlay = function (title, message) {
+          overlayTitle.textContent = title || "";
+          overlayText.innerHTML = message || "";
+          overlay.style.display = "block";
+          canvas.style.display = "none";
+        };
+
+        LiteXL.hideOverlay = function () {
+          overlay.style.display = "none";
+          canvas.style.display = "block";
+        };
+
+        LiteXL.setStatus = function (text) {
+          var overlayStatus = document.getElementById("overlay-status");
+          if (overlayStatus) overlayStatus.textContent = text || "";
+        };
+
+        var supportsJSPI =
+          typeof WebAssembly !== "undefined" &&
+          typeof WebAssembly.Suspending === "function" &&
+          typeof WebAssembly.promising === "function";
+        var fallback = "asyncify";
+        var preferred = supportsJSPI ? "jspi" : fallback;
+
+        LiteXL.preferred = preferred;
+        LiteXL.fallback = fallback;
+        load(preferred, onLoad, onError);
+
+        function load(mode, onload, onerror) {
+          var script = document.createElement("script");
+          if (onerror) script.onerror = function (error) { onerror(mode, error); };
+          if (onload) script.onload = function () { onload(mode); };
+          script.src = "./" + mode + "/main.js";
+          document.head.appendChild(script);
+        }
+
+        function onLoad(mode) {
+          LiteXL.mode = mode;
+        }
+
+        function onError(mode, error) {
+          if (mode === fallback) {
+            console.error("Failed to load Lite XL (" + mode + "):", error);
+          } else {
+            load(fallback, onLoad, onError);
+          }
+        }
+      })();
+    </script>
   </body>
 </html>
