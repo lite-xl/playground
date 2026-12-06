@@ -10,6 +10,7 @@
   "author": "takase1121",
   "license": "MIT",
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "prettier": "^3.2.5"
   }
 }
