@@ -1,10 +1,11 @@
+ARG EMSDK_VERSION=7.0.3
+
 FROM scratch AS src
 
 ARG ESBUILD_VERSION=0.28.2
 ARG ESBUILD_ARCH=x64
 ARG LPM_VERSION=1.5.1
 ARG LPM_ARCH=x86_64
-ARG EMSDK_VERSION=7.0.3
 
 ADD https://registry.npmjs.org/@esbuild/linux-x64/-/linux-${ESBUILD_ARCH}-${ESBUILD_VERSION}.tgz \
     /esbuild.tgz
@@ -26,13 +27,13 @@ EOF
 
 ENV PATH="$PATH:/home/emscripten/.local/bin:/esbuild/package/bin"
 
-USER emscripten
+RUN pip install --no-cache --no-compile --break-system-packages meson ninja
 
-RUN pip install --no-cache --no-compile meson ninja
+RUN embuilder build sdl3
 
 WORKDIR /build
 
-COPY --chown=emscripten . .
+COPY . .
 
 RUN WASM_DEBUG="${WASM_DEBUG}" WASM_SOURCEMAP_BASE="${WASM_SOURCEMAP_BASE}" bash scripts/gh-pages-deploy.sh
 
