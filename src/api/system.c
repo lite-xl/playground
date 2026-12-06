@@ -1399,7 +1399,12 @@ static int open_dialog(lua_State* L, SDL_FileDialogType type) {
   SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_ACCEPT_STRING, options.accept_label);
   SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_CANCEL_STRING, options.cancel_label);
 
+#ifdef __EMSCRIPTEN__
+  SDL_SetError("File dialogs are not supported on this platform");
+  dialog_callback(dd, NULL, -1);
+#else
   SDL_ShowFileDialogWithProperties(type, dialog_callback, dd, props);
+#endif
 
   SDL_DestroyProperties(props);
   return 0;
